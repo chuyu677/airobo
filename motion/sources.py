@@ -72,9 +72,11 @@ class Hardware:
         self.joints = {}
         self.head = self.camera = None
         self.monitored = sorted(set(profile.gains) | {1, 2, 9, 10})
-        threading.Thread(target=self.feedback_loop, daemon=True).start()
+        self.workers = [threading.Thread(target=self.feedback_loop, daemon=True)]
         if camera is not None:
-            threading.Thread(target=self.camera_loop, args=(camera,), daemon=True).start()
+            self.workers.append(threading.Thread(target=self.camera_loop, args=(camera,), daemon=True))
+        for worker in self.workers:
+            worker.start()
 
     def read_pulse(self, servo_id, pwm):
         # Vendor convenience getters wait indefinitely. Match replies by device
@@ -154,5 +156,11 @@ class Hardware:
 
     def close(self):
         self.stop.set()
+        # VideoCapture.release must run on its worker before interpreter teardown.
+        # The board must also remain available until outstanding feedback reads end.
+        for worker in self.workers:
+            worker.join(timeout=1.5)
+            if worker.is_alive():
+                logging.warning("Still waiting for %s at shutdown", worker.name)
         self.board.enable_reception(False)
         self.board.port.close()
