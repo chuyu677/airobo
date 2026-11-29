@@ -15,7 +15,9 @@ def estimate(rows, base):
             raise ValueError("use a stationary hardware-monitor recording")
         sessions.add(obs["session"])
         if obs.get("acceleration") and obs["imu_age_ms"] is not None and obs["imu_age_ms"] < 100:
-            captures[obs["seq"]] = obs
+            # Several telemetry polls may describe one physical IMU packet.
+            # Older v1 logs predate the per-packet timestamp.
+            captures[obs.get("imu_received_s", obs["seq"])] = obs
     data = list(captures.values())
     if len(sessions) != 1 or len(data) < 20 or data[-1]["capture_s"]-data[0]["capture_s"] < 1:
         raise ValueError("record at least one second and 20 samples in one connection")

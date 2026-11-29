@@ -28,12 +28,14 @@ class Robot:
 
     async def control(self):
         while True:
+            started = time.monotonic()
+            reading = self.source.sample(started)
             now = time.monotonic()
-            reading = self.source.sample(now)
             data = self.balance.tick(reading, now)
             self.seq += 1
             norm = math.hypot(*reading.acceleration) if reading else None
             self.latest = dict(data, seq=self.seq, capture_s=now, mode=self.mode,
+                               imu_received_s=reading.stamp if reading else None,
                                gravity_norm=norm if norm is not None and math.isfinite(norm) else None,
                                acceleration=list(reading.acceleration) if norm is not None
                                and math.isfinite(norm) else None,
@@ -43,7 +45,7 @@ class Robot:
                                and now-reading.camera[0] <= .20 else None,
                                head_pulses=reading.head[1:] if reading and reading.head
                                and now-reading.head[0] <= .5 else None)
-            await asyncio.sleep(max(0., .02 - (time.monotonic()-now)))
+            await asyncio.sleep(max(0., .02 - (time.monotonic()-started)))
 
     async def serve(self, reader, writer):
         writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

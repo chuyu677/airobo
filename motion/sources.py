@@ -9,6 +9,21 @@ import time
 from motion.balance import Reading, frames
 
 
+class LatestIMU:
+    """One timestamped packet, replaced by the SDK's serial receive thread."""
+    def __init__(self):
+        self.sample = None
+
+    def receive(self, payload):
+        # The vendor packet contains acceleration then angular velocity (6 floats).
+        if len(payload) != 24:
+            self.sample = None
+            return
+        accel = struct.unpack_from("<3f", payload)
+        norm = math.hypot(*accel)
+        self.sample = (time.monotonic(), accel) if math.isfinite(norm) and norm > 0 else None
+
+
 class Demo:
     """Scripted sensors, deliberately independent of commands; no physics claims."""
     def __init__(self):
@@ -39,7 +54,11 @@ class Hardware:
         class SharedBoard(Board):
             def __init__(self):
                 self.write_lock = Lock()
+                self.imu = LatestIMU()
                 super().__init__()
+
+            def packet_report_imu(self, data):
+                self.imu.receive(data)
 
             def buf_write(self, func, data):
                 with self.write_lock:
@@ -51,7 +70,7 @@ class Hardware:
         self.armed = armed
         self.stop = threading.Event()
         self.joints = {}
-        self.head = self.camera = self.last_imu = None
+        self.head = self.camera = None
         self.monitored = sorted(set(profile.gains) | {1, 2, 9, 10})
         threading.Thread(target=self.feedback_loop, daemon=True).start()
         if camera is not None:
@@ -123,12 +142,10 @@ class Hardware:
                 cap.release()
 
     def sample(self, now):
-        data = self.board.get_imu()
-        if data:
-            self.last_imu = now, data[:3]
-        if self.last_imu is None:
+        imu = self.board.imu.sample
+        if imu is None:
             return None
-        stamp, accel = self.last_imu
+        stamp, accel = imu
         return Reading(stamp, accel, self.joints.copy(), self.head, self.camera)
 
     def send(self, seconds, target):

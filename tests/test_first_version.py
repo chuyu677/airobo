@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import struct
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -8,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from agent.arena import relative_xy
 from agent.policy import choose
 from motion.balance import Balance, Profile, Reading, attitude, frames
-from motion.sources import Demo
+from motion.sources import Demo, LatestIMU
 from transport.robot import Robot, encode
 from tools.calibrate_rest import estimate
 
@@ -85,6 +86,23 @@ class BodyTests(unittest.TestCase):
             self.tick(ms, roll=85)
         self.assertFalse(self.commands)
 
+    def test_serial_timestamp_and_invalid_packet_during_getup(self):
+        imu = LatestIMU()
+        flat = struct.pack("<6f",0,0,1,0,0,0)
+        imu.receive(flat)
+        stamp, accel = imu.sample
+        self.assertIsNone(attitude(Reading(stamp,accel),stamp+.21,Profile()))
+        for ms in range(0,700,20):
+            self.tick(ms,pitch=90)
+        sent = len(self.commands)
+        for packet in [struct.pack("<6f",math.nan,0,1,0,0,0), bytes(24), b"x"]:
+            imu.receive(flat)
+            imu.receive(packet)
+            self.assertIsNone(imu.sample)
+            result = self.b.tick(None,.71)
+            self.assertEqual(result["fault"],"imu_unavailable")
+        self.assertEqual(len(self.commands),sent)
+
     def test_calibrated_mount_and_rest_profile(self):
         rows = [{"observation":{"mode":"hardware-monitor", "session":"bench", "seq":n,
                  "capture_s":n/20, "imu_age_ms":0, "acceleration":[-9.8,0,0],
@@ -92,6 +110,9 @@ class BodyTests(unittest.TestCase):
         profile = Profile(**estimate(rows, {}))
         self.assertEqual((profile.gravity,profile.upright_x_sign,profile.camera_zero), (9.8,-1,2.5))
         self.assertIsNone(attitude(Reading(1,(9.8,0,0)),1,profile))
+        repeated = [{"observation": dict(row["observation"], imu_received_s=0.)} for row in rows]
+        with self.assertRaises(ValueError):
+            estimate(repeated, {})
         rows[-1]["observation"]["acceleration"] = [0,0,9.8]
         with self.assertRaises(ValueError):
             estimate(rows, {})

@@ -87,7 +87,8 @@ class Balance:
         self.state = "unknown"
         self.candidate = None
         self.since = self.due = self.next_adjust = 0.0
-        self.recovery_active = self.verify = self.locked = False
+        self.recovery_active = self.verify = False
+        self.fault = None
         self.last_target = {}
         self.last_action = None
         self.timestamp = None
@@ -121,7 +122,7 @@ class Balance:
         if self.recovery_active:
             # Brief acceleration transients are normal during get-up. Loss of IMU is not.
             if missed_cycle or reading is None or now - reading.stamp > .20:
-                self.locked = True
+                self.fault = "control_loop_gap" if missed_cycle else "imu_unavailable"
                 self.recovery_active = False
                 self.queue.clear()
             elif now >= self.due:
@@ -134,7 +135,7 @@ class Balance:
                     self.verify = True
                     self.verify_started = self.since = now
                     dwell = 0.
-        if self.locked:
+        if self.fault:
             self.state = "needs_assistance"
         elif self.recovery_active:
             self.state = "getting_up"
@@ -144,7 +145,7 @@ class Balance:
                 self.verify = False
                 self.state = "ready"
             elif now - self.verify_started > 2.5:
-                self.locked = True
+                self.fault = "standing_unconfirmed"
                 self.state = "needs_assistance"
         elif pose in self.sequences and dwell >= .5:
             self.queue = deque(self.sequences[pose])
@@ -174,6 +175,7 @@ class Balance:
                 self.next_adjust = now + .16
         else:
             self.state = pose
-        return {"state": self.state, "pitch_deg": p, "roll_deg": r, "vision_used": fused,
+        return {"state": self.state, "fault": self.fault,
+                "pitch_deg": p, "roll_deg": r, "vision_used": fused,
                 "joint_error_pulse": error, "action": self.last_action,
                 "imu_age_ms": None if reading is None else round(1000*(now-reading.stamp), 1)}

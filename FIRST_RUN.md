@@ -36,6 +36,8 @@ python -m agent.harness --poses fixtures/arena.json --log local/session.jsonl
 
 每行 JSONL 包含观测序号、模式、状态、倾角、近期关节反馈、视觉是否参与、RTT 和人工位置。决策轮另有 `ack`、`decision` 或 `policy_error`。`ack.status=accepted` 表示请求已接收；真实动作效果要看后续本体状态。
 
+`imu_received_s` 是板卡串口接收线程收到最近有效 IMU 包的机上单调时刻，`imu_age_ms` 是它到本次控制周期的间隔。连续数条遥测可能引用同一包，校准工具按接收时刻去重。若起身中止，可直接查看 `fault`：`imu_unavailable` 表示 IMU 数据无效或断流，`control_loop_gap` 表示控制循环曾停顿，`standing_unconfirmed` 表示动作播完仍未确认站稳。
+
 ## 首次真机测试
 
 1. 将本仓库放到树莓派，使用自带的 Python 3.11、hiwonder SDK、OpenCV 和 NumPy。查看 `fuser /dev/ttyAMA0 /dev/video0`；测试时保证只有本程序控制板卡和相机。如果原厂 TonyPi 服务占用，先退出其功能并在现场安排停用，测试后恢复原服务。
