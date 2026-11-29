@@ -1,0 +1,14 @@
+{
+  "os": "Linux-6.6.74+rpt-rpi-v8-aarch64-with-glibc2.36",
+  "python": "3.11.2",
+  "packages": {
+    "numpy": "1.23.5",
+    "opencv-python": "4.9.0.80",
+    "onnxruntime": "1.23.2",
+    "torch": "2.1.2",
+    "torchvision": "0.16.2",
+    "ultralytics": "8.3.221",
+    "mediapipe": "0.10.9",
+    "pyserial": "3.5"
+  }
+}

@@ -1,0 +1,4 @@
+{"v":1,"session":"demo","type":"observation","frame_id":1,"capture_ms":0,"state":"ready","boundary":"unknown"}
+{"v":1,"session":"demo","type":"request","id":"r1","frame_id":1,"max_age_ms":200,"intent":"hold"}
+{"v":1,"session":"demo","type":"ack","id":"r1","robot_ms":20,"status":"accepted"}
+{"v":1,"session":"demo","type":"ack","id":"r1","robot_ms":80,"status":"completed"}

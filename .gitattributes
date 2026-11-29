@@ -1,0 +1,6 @@
+* text=auto
+reference/** -text
+*.png binary
+*.d6a binary
+*.onnx binary
+*.pt binary
