@@ -1,9 +1,15 @@
 # 摄像头与视觉
 
-**已有材料。** icSpring USB 摄像头在真机上通过 V4L2 输出 640×480 彩色画面。一次 YUYV 短测请求 30 FPS，实收约 12.5 FPS，帧间隔约 80 ms。原厂 MJPEG 服务使用 8080 端口，可重复发送最后一帧。网络包到达时间不能替代采集时间。
+**从这里复制：[从一张图中找边界色带](template_boundary.py)。** 在 `vision/` 下另存脚本，保留 `observe(image)` 入口。输入一张 Pillow 图片，输出是否看到边界以及中心横坐标（像素，原点在左上角）。可以从颜色条件、最小覆盖范围或遮挡时的判断入手。若调整返回字段，请在 PR 中给出一组示例。
 
-[相机标定](../reference/TonyPi/Functions/CameraCalibration/)、[NanoTrack 三个 ONNX 文件](../reference/TonyPi/Functions/model/nanotrack/)和[跟踪示例](../reference/TonyPi/Functions/track.py)都在仓库中。NanoTrack 需要初始框。双线程 CPU、合成输入下，跟踪计算中位数约 36 ms；YOLOv5n 在 320×320、PyTorch 双线程下前向约 307 ms。这些数值不含采集、显示和整条链路开销。
+模板使用仓库里的[两张示例图](../fixtures/vision/)。蓝带占第 20 至 27 列时，预期中心为 23.5；空场景的坐标为 `None`。蓝色仅用于本例，赛场边界颜色需现场标定。
 
-**开发内容。** 为图片序列、录像和后续 USB 输入设计统一的帧读取入口。先用可控场景验证边界可见、边界出画、输入重复和输入中断。每条观测携带帧编号、采集时间、图像尺寸和结果是否有效。距离估计先注明单位与标定依据。摄像头遮挡时应输出未知。
+**PR 交什么？** 提交自己的图片处理函数，说明“图片里有什么 → 预期输出什么”。可以直接引用现有示例图。维护者如需本地预览，可选择运行：
 
-**离线验收。** [合成画面](../fixtures/vision/)是 160×120 的 PNG：第一张含一条竖直色带，第二张为空场景。它们用于读图、坐标和缺失结果测试。提交一条能处理本地图片目录或录像的命令、依赖说明、逐帧结果和耗时。现场准确率、实际帧率及曝光影响另列为真机验证项。
+```sh
+python -m pip install Pillow
+python vision/template_boundary.py fixtures/vision/01-boundary.png
+python vision/template_boundary.py fixtures/vision/02-empty.png
+```
+
+**原机现状。** icSpring USB 摄像头已验证能输出 640×480 彩色画面。一次 YUYV 短测请求 30 FPS，实收约 12.5 FPS。原厂 8080 视频服务可重复发送最后一帧。可参考[相机标定参数](../reference/TonyPi/Functions/CameraCalibration/)、[NanoTrack 模型](../reference/TonyPi/Functions/model/nanotrack/)和[跟踪示例](../reference/TonyPi/Functions/track.py)。双线程 CPU 合成输入下，NanoTrack 跟踪计算约 36 ms，YOLOv5n 320×320 前向约 307 ms（中位数）。现场效果、采集延迟和动作期间的性能留到真机验收。
