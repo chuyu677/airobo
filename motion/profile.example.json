@@ -1,0 +1,9 @@
+{
+  "gravity": 1.0,
+  "upright_x_sign": 0,
+  "tilt_center": 985,
+  "pan_center": 1444,
+  "camera_zero": 0.0,
+  "camera_sign": 1,
+  "gains": {}
+}

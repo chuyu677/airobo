@@ -1,5 +1,7 @@
 # TonyPi 离线开发
 
+双端首版已可本地运行。先按[首版运行与真机测试](FIRST_RUN.md)启动机器人进程与电脑端 harness，即可观察回稳、起身、通信回执及人工位置图。
+
 组员在电脑上复制模板、写自己的脚本，通过 PR 交付创意和预期效果。维护者收到 PR 后检查正确性、安排真机验证并合入。投稿无需搭建仿真环境。
 
 ## 从哪份模板开始
@@ -10,7 +12,7 @@
 | [运控](motion/README.md) | [恢复后重新就绪](motion/template_recovery.py) | 给定本体状态，判断应等待还是允许新动作 |
 | [摄像头与视觉](vision/README.md) | [识别边界色带](vision/template_boundary.py) | 给一张图片，返回观察到的边界或未知 |
 
-复制脚本到同一目录并改名。提交时说明一个例子和你希望看到的结果，详见[协作流程](CONTRIBUTING.md)。[机器人与电脑连接](transport/README.md)和[电脑端 Agent 与本地 harness](agent/README.md)仍在规划中，两份文档记录后续开发范围。跨模块讨论可参考[消息草案](fixtures/README.md)。
+复制脚本到同一目录并改名。提交时说明一个例子和你希望看到的结果，详见[协作流程](CONTRIBUTING.md)。双端程序说明见[通信](transport/README.md)和[电脑端 harness](agent/README.md)。
 
 ## 收到 PR 后可做的基础检查
 

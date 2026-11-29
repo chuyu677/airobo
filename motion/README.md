@@ -6,4 +6,4 @@
 
 **PR 交什么？** 提交自己的决策函数，附一个“遇到什么情况 → 希望机器人怎样回应”的例子。维护者可直接调用函数或运行 `python motion/template_recovery.py` 查看示例，再决定如何上机。
 
-**原机现状。** [原厂播放器](../reference/HiwonderSDK/hiwonder/ActionGroupControl.py)逐帧下发舵机目标，等待当前帧时长后检查停止标志。[起身示例](../reference/TonyPi/Functions/Fall_and_Stand.py)使用 IMU 估计倾角。项目的状态估计、动作仲裁和真机适配仍待实现。
+**首版实现。** [姿态与恢复](balance.py)结合 IMU、视觉滚转和关节反馈，逐帧调用原厂前、后起身序列。[输入与板卡接口](sources.py)支持离线和树莓派两种运行模式。轴向与动作名参照[原厂起身示例](../reference/TonyPi/Functions/Fall_and_Stand.py)。复现和校准方法见[运行手册](../FIRST_RUN.md)。

@@ -1,5 +1,7 @@
 # 共享接口草案
 
+本页的 session.jsonl 是早期接口设计样例。当前运行程序使用的消息和单位见[首版通信说明](../transport/README.md)；地图演示输入见 [arena.json](arena.json)。
+
 [session.jsonl](session.jsonl) 是合成的成功用例，每行一个 JSON 对象。字段用于并行开发，变更时请同步更新示例及相关方向的说明。
 
 | 消息 | 含义 |
