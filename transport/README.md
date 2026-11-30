@@ -1,6 +1,10 @@
 # 机器人与电脑端的连接
 
-**当前状态：待开发。** 现有 SSH 支持调试，原厂 HTTP 服务支持预览。项目尚无传递观测、请求和回执的双向通信层。
+**当前状态：本机回环与分阶段回执已完成。** `python transport/loopback.py demo` 在一个命令中启动本机 TCP 服务和客户端，完成一次观测、请求、接受及完成回执。也可分别运行 `python transport/loopback.py server` 和 `python transport/loopback.py client`。仅监听 `127.0.0.1`，默认端口 8765。运行 `python -m unittest discover -s transport -p 'test_*.py'` 检查去重、过期和旧会话行为。服务端在执行动作前立即发送 `accepted`；断线重连创建新会话，使旧帧与旧请求失效。真机持续观测流、并发动作调度和局域网延迟仍待联调。
+
+`robot_adapter.py` 提供 TonyPi 动作组执行适配器：由现场队员显式配置高层意图到已有 `.d6a` 文件的映射，再作为 `RobotEndpoint(executor=TonyPiActions(...))` 注入。模块在 Windows 上可导入；只有在机器人上实例化时才加载原厂 SDK。`hold` 当前仅表示不启动新动作，不是舵机急停。机器人观测上报仍需将摄像头、IMU 和目标检测结果接入 `RobotEndpoint.observe()`；没有可靠实测值时应保持 `unknown`。
+
+`TonyPiSensors` 已封装原厂 `Camera.read()` 和 `Board.get_imu()` 的读取，并提供可注入的 `target_detector(image)`。IMU 姿态角沿用原厂起身示例的轴与阈值；仅给出前倒、后倒或未知，不能单凭该角度宣布站稳。相机封装不提供硬件采集时间或逐帧编号，不能用读取时刻冒充真实采集时刻。目标检测器和相对位姿估计仍需结合赛场标识、标定与真机样本确定。
 
 **第一步。** 从本机回环上的两个进程开始，一个模拟机器人，一个模拟电脑。第一版可使用 TCP 加逐行 JSON，先把编解码与连接管理分开；最终传输方式在实现 PR 中记录。双方共享[示例事件](../fixtures/session.jsonl)，地址和端口通过运行参数提供。
 
