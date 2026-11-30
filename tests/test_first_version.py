@@ -38,7 +38,8 @@ class BodyTests(unittest.TestCase):
         self.assertIsNone(attitude(Reading(1,(0,0,0)),1,Profile()))
 
     def test_servo_feedback_and_bounded_correction(self):
-        self.tick(0, joints={1:(0, self.b.stand[1]+80)})
+        status = self.tick(0, joints={1:(0, self.b.stand[1]+80)})
+        self.assertEqual(status["angle_feedback_axes"], ["pitch"])
         self.assertEqual(self.b.state,"balancing")
         self.tick(200, pitch=30)
         self.assertEqual(self.commands[-1][1][1], self.b.stand[1]+35)
@@ -80,6 +81,7 @@ class BodyTests(unittest.TestCase):
         self.assertEqual(len(self.commands),count)
 
     def test_short_impact_and_side_fall(self):
+        self.assertEqual(Balance(Profile(), lambda *_: None).tick(None, 0)["angle_feedback_axes"], [])
         self.tick(0, pitch=85)
         self.tick(200)
         for ms in range(400,1800,20):

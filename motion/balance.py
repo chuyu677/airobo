@@ -91,6 +91,8 @@ class Balance:
         self.fault = None
         self.last_target = {}
         self.last_action = None
+        self.angle_axes = [axis for i, axis in enumerate(("pitch", "roll"))
+                           if any(g[i] != 0 for g in profile.gains.values())]
         self.timestamp = None
 
     def command(self, name, seconds, target):
@@ -176,6 +178,7 @@ class Balance:
         else:
             self.state = pose
         return {"state": self.state, "fault": self.fault,
+                "angle_feedback_axes": self.angle_axes,
                 "pitch_deg": p, "roll_deg": r, "vision_used": fused,
                 "joint_error_pulse": error, "action": self.last_action,
                 "imu_age_ms": None if reading is None else round(1000*(now-reading.stamp), 1)}

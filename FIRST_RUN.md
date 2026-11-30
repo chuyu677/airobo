@@ -36,6 +36,8 @@ python -m agent.harness --poses fixtures/arena.json --log local/session.jsonl
 
 每行 JSONL 包含观测序号、模式、状态、倾角、近期关节反馈、视觉是否参与、RTT 和人工位置。决策轮另有 `ack`、`decision` 或 `policy_error`。`ack.status=accepted` 表示请求已接收；真实动作效果要看后续本体状态。
 
+检查主动平衡时先看遥测的 `angle_feedback_axes`。空列表表示当前配置仅尝试把关节拉回参考站姿。即使此时出现 `balancing`，也只能说明控制器触发了纠偏逻辑。只有列表中含 `pitch` 时，前倾角大小才会直接改变目标脉冲。校准时分别验证“舵机在悬空时能到位”和“双脚着地时该方向能减小躯干倾角”。
+
 `imu_received_s` 是板卡串口接收线程收到最近有效 IMU 包的机上单调时刻，`imu_age_ms` 是它到本次控制周期的间隔。连续数条遥测可能引用同一包，校准工具按接收时刻去重。若起身中止，可直接查看 `fault`：`imu_unavailable` 表示 IMU 数据无效或断流，`control_loop_gap` 表示控制循环曾停顿，`standing_unconfirmed` 表示动作播完仍未确认站稳。
 
 ## 首次真机测试
