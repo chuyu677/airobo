@@ -1,30 +1,30 @@
 """Open-source humanoid balance & impact-recovery controller adapted for Hiwonder TonyPi.
 
-Architecture adapted from DARwIn-OP / ROBOTIS OP3 / AiNex small-humanoid controllers:
-  1. Complementary IMU filter (`0.96 * gyro + 0.04 * accel`) for smooth pitch & roll.
-  2. PD-only Ankle-Hip-Arm balance strategy (NO integral term, preventing oscillation).
-  3. Knee-torque protection: keeps knee delta = 0 during standing balance (avoids LX-824HV
-     knee servo burnout observed in 1st-gen TonyPi PID experiments).
-  4. Hard pulse clamp, deadband, slew-rate limiter, and automatic fall-cutoff handoff
-     (|tilt| >= 35 deg) to MotionArbiter's <15s stand_up_front/back recovery.
-
-Servo ID mapping verified directly from `reference/TonyPi/ActionGroups/stand.d6a`:
-  Left  side (1..8):  1=AnkleRoll, 2=AnklePitch, 3=Knee, 4=HipPitch, 5=HipRoll,
-                      6=ShoulderPitch, 7=ShoulderRoll, 8=Elbow
-  Right side (9..16): 9=AnkleRoll, 10=AnklePitch, 11=Knee, 12=HipPitch, 13=HipRoll,
-                      14=ShoulderPitch, 15=ShoulderRoll, 16=Elbow
+Hardened against P1-P3 edge cases:
+  1. Aligned with TonyPi's physical MPU6050 mounting frame (`Fall_and_Stand.py`:
+     upright is `ax ~= +9.8, az ~= 0` where `atan2(ax, az) == 90 deg`; forward lean
+     gives positive pitch, backward lean gives negative pitch).
+  2. Strict finite & gravity-norm validation (`NaN`, `Inf`, `bool`, `(0,0,0)` dead sensor,
+     or invalid `dt_s` return `mode="sensor_fault"` with safe neutral pulses).
+  3. PD-only Ankle-Hip-Arm balance strategy (no integral windup) + knee-torque protection
+     (`ID 3` and `ID 11` kept at neutral `500` to prevent LX-824HV knee burnout).
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 # Neutral standing pulses from reference/TonyPi/ActionGroups/stand.d6a
 STAND_NEUTRAL_PULSES: dict[int, int] = {
     1: 500, 2: 390, 3: 500, 4: 600, 5: 500, 6: 575, 7: 800, 8: 725,
     9: 500, 10: 610, 11: 500, 12: 400, 13: 500, 14: 425, 15: 200, 16: 275,
 }
+
+
+def _finite_num(v: Any) -> bool:
+    return type(v) in (int, float) and math.isfinite(v)
 
 
 @dataclass
@@ -48,12 +48,17 @@ class BalanceConfig:
 
 @dataclass
 class ComplementaryIMUFilter:
-    """Fuses MPU6050 accelerometer + gyroscope into drift-free pitch and roll (deg)."""
+    """Fuses TonyPi MPU6050 accel + gyro (`ax ~= +g` upright) into pitch & roll (deg)."""
 
     alpha: float = 0.96
     pitch_deg: float = 0.0
     roll_deg: float = 0.0
     _initialized: bool = False
+
+    def reset(self) -> None:
+        self.pitch_deg = 0.0
+        self.roll_deg = 0.0
+        self._initialized = False
 
     def update(
         self,
@@ -64,9 +69,12 @@ class ComplementaryIMUFilter:
         gy_dps: float,
         dt_s: float,
     ) -> tuple[float, float]:
-        accel_pitch = math.degrees(math.atan2(ax, math.hypot(ay, az)))
+        # TonyPi Fall_and_Stand.py mounting: upright ax=+g, az=0 -> atan2(ax, az)=90 deg.
+        # Forward tilt -> az > 0 -> angle < 90 -> pitch_deg > 0.
+        # Backward tilt -> az < 0 -> angle > 90 -> pitch_deg < 0.
+        accel_pitch = 90.0 - math.degrees(math.atan2(ax, az))
         accel_roll = math.degrees(math.atan2(ay, math.hypot(ax, az)))
-        if not self._initialized or dt_s <= 0.0:
+        if not self._initialized or dt_s <= 0.0 or dt_s > 0.5:
             self.pitch_deg = accel_pitch
             self.roll_deg = accel_roll
             self._initialized = True
@@ -78,7 +86,7 @@ class ComplementaryIMUFilter:
 
 @dataclass
 class BalanceOutput:
-    mode: str                            # "idle" | "ankle" | "hip_arm" | "fall_handoff"
+    mode: str                            # "idle" | "ankle" | "hip_arm" | "fall_handoff" | "sensor_fault"
     pitch_deg: float
     roll_deg: float
     servo_targets: dict[int, int]        # Absolute bus servo pulse targets (ID -> 0..1000)
@@ -110,14 +118,27 @@ class TonyPiBalanceController:
 
     def step(
         self,
-        ax: float,
-        ay: float,
-        az: float,
-        gx_dps: float = 0.0,
-        gy_dps: float = 0.0,
-        dt_s: float = 0.02,
+        ax: Any,
+        ay: Any,
+        az: Any,
+        gx_dps: Any = 0.0,
+        gy_dps: Any = 0.0,
+        dt_s: Any = 0.02,
     ) -> BalanceOutput:
-        pitch, roll = self.imu_filter.update(ax, ay, az, gx_dps, gy_dps, dt_s)
+        if not all(_finite_num(v) for v in (ax, ay, az, gx_dps, gy_dps, dt_s)) or float(dt_s) < 0.0:
+            self.imu_filter.reset()
+            self._prev_deltas.clear()
+            return BalanceOutput(mode="sensor_fault", pitch_deg=0.0, roll_deg=0.0, servo_targets=dict(self.neutral))
+
+        fax, fay, faz = float(ax), float(ay), float(az)
+        norm = math.sqrt(fax * fax + fay * fay + faz * faz)
+        if not math.isfinite(norm) or norm < 2.0 or norm > 40.0 or (abs(fax) < 1e-6 and abs(faz) < 1e-6):
+            self.imu_filter.reset()
+            self._prev_deltas.clear()
+            return BalanceOutput(mode="sensor_fault", pitch_deg=0.0, roll_deg=0.0, servo_targets=dict(self.neutral))
+
+        fgx, fgy, fdt = float(gx_dps), float(gy_dps), float(dt_s)
+        pitch, roll = self.imu_filter.update(fax, fay, faz, fgx, fgy, fdt)
 
         # Emergency fall cutoff: stop fighting gravity so servos never overheat/burn
         if abs(pitch) >= self.config.fall_cutoff_deg or abs(roll) >= self.config.fall_cutoff_deg:
@@ -137,14 +158,14 @@ class TonyPiBalanceController:
             return BalanceOutput(mode="idle", pitch_deg=pitch, roll_deg=roll, servo_targets=self._apply_deltas(deltas))
 
         # PD Ankle Pitch (mirrored Left ID 2 vs Right ID 10; Knee IDs 3/11 stay untouched = 0!)
-        u_ankle_p = -(self.config.kp_ankle_pitch * p_err + self.config.kd_ankle_pitch * gy_dps)
+        u_ankle_p = -(self.config.kp_ankle_pitch * p_err + self.config.kd_ankle_pitch * fgy)
         u_hip_p = 0.0
         u_arm_p = 0.0
         mode = "ankle"
 
         if abs(pitch) >= self.config.hip_strategy_deg:
             mode = "hip_arm"
-            u_hip_p = -(self.config.kp_hip_pitch * p_err + self.config.kd_hip_pitch * gy_dps)
+            u_hip_p = -(self.config.kp_hip_pitch * p_err + self.config.kd_hip_pitch * fgy)
             u_arm_p = self.config.kp_arm_pitch * p_err
 
         # Roll stabilization (Ankle Roll IDs 1/9 + Hip Roll IDs 5/13)
