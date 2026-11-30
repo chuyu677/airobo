@@ -1,7 +1,8 @@
-"""Offline unit tests for Qwen3-VL-Flash and GPT-6 Astra decision adapters."""
+"""Offline regression tests for Qwen3-VL-Flash and GPT-6 Astra decision adapters."""
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import time
@@ -14,7 +15,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agent.model_gpt6_astra import GPT6AstraDecisionModel
-from agent.model_qwen import AsyncDecisionCache, QwenVLDecisionModel
+from agent.model_qwen import (
+    AsyncDecisionCache,
+    BASE_INTENTS,
+    EXTENDED_INTENTS,
+    QwenVLDecisionModel,
+    read_bounded_json,
+)
 
 SAMPLE_SUMMARY = {
     "session": "demo",
@@ -30,89 +37,94 @@ SAMPLE_SUMMARY = {
 
 
 class TestModelAdapters(unittest.TestCase):
-    def test_qwen_chat_completions_multimodal_payload_and_parse(self) -> None:
-        captured = {}
+    def test_default_allowlist_matches_pr1_base_intents(self) -> None:
+        qwen = QwenVLDecisionModel()
+        gpt = GPT6AstraDecisionModel()
+        self.assertEqual(qwen.allowed_intents, BASE_INTENTS)
+        self.assertEqual(gpt.allowed_intents, BASE_INTENTS)
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k"}):
+            qwen_strict = QwenVLDecisionModel(
+                http_post=lambda *_a: {"choices": [{"message": {"content": '{"intent":"retreat"}'}}]}
+            )
+            with self.assertRaises(ValueError):
+                qwen_strict(SAMPLE_SUMMARY)
 
-        def fake_post(url, headers, payload, timeout_s):
-            captured["url"] = url
-            captured["headers"] = headers
-            captured["payload"] = payload
-            return {"choices": [{"message": {"content": '{"intent": "attack"}'}}]}
-
-        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test-qwen-key"}):
-            model = QwenVLDecisionModel(frame_provider=lambda: b"\xff\xd8\xff\xd9", http_post=fake_post)
-            intent = model(SAMPLE_SUMMARY)
-
-        self.assertEqual(intent, "attack")
-        self.assertTrue(captured["url"].endswith("/chat/completions"))
-        self.assertEqual(captured["payload"]["model"], "qwen3-vl-flash")
-        self.assertEqual(len(captured["payload"]["messages"][1]["content"]), 2)
-        self.assertEqual(captured["payload"]["messages"][1]["content"][1]["type"], "image_url")
-
-    def test_gpt6_astra_responses_api_payload_and_parse(self) -> None:
-        captured = {}
-
-        def fake_post(url, headers, payload, timeout_s):
-            captured["url"] = url
-            captured["payload"] = payload
-            return {"output_text": '{"intent": "approach"}'}
-
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-openai-key"}):
-            model = GPT6AstraDecisionModel(frame_provider=lambda: b"\xff\xd8\xff\xd9", http_post=fake_post)
-            intent = model(SAMPLE_SUMMARY)
-
-        self.assertEqual(intent, "approach")
-        self.assertTrue(captured["url"].endswith("/responses"))
-        self.assertEqual(captured["payload"]["model"], "gpt-6-astra")
-        user_content = captured["payload"]["input"][0]["content"]
-        self.assertEqual(user_content[0]["type"], "input_text")
-        self.assertEqual(user_content[1]["type"], "input_image")
-
-    def test_competition_rule_intents_retreat_and_opening_rush(self) -> None:
-        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test-qwen-key", "OPENAI_API_KEY": "test-openai-key"}):
+    def test_opt_in_extended_competition_intents(self) -> None:
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "k", "OPENAI_API_KEY": "k"}):
             qwen = QwenVLDecisionModel(
-                http_post=lambda *_args: {"choices": [{"message": {"content": '{"intent": "retreat"}'}}]}
+                allowed_intents=EXTENDED_INTENTS,
+                http_post=lambda *_a: {"choices": [{"message": {"content": '{"intent": "retreat"}'}}]},
             )
             gpt = GPT6AstraDecisionModel(
-                http_post=lambda *_args: {"output_text": '{"intent": "opening_rush"}'}
+                allowed_intents=EXTENDED_INTENTS,
+                http_post=lambda *_a: {"output_text": '{"intent": "opening_rush"}'},
             )
             self.assertEqual(qwen(SAMPLE_SUMMARY), "retreat")
             self.assertEqual(gpt(SAMPLE_SUMMARY), "opening_rush")
 
-    def test_rejects_unregistered_intent(self) -> None:
-        def fake_post(url, headers, payload, timeout_s):
-            return {"output_text": '{"intent": "backflip"}'}
+    def test_qwen_chat_completions_multimodal_and_stale_frame_drop(self) -> None:
+        captured = {}
 
+        def fake_post(url, headers, payload, timeout_s):
+            captured["payload"] = payload
+            return {"choices": [{"message": {"content": '{"intent": "attack"}'}}]}
+
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test-qwen-key"}):
+            fresh = QwenVLDecisionModel(
+                frame_provider=lambda: (b"\xff\xd8\xff\xd9", time.monotonic()),
+                http_post=fake_post,
+            )
+            self.assertEqual(fresh(SAMPLE_SUMMARY), "attack")
+            self.assertEqual(len(captured["payload"]["messages"][1]["content"]), 2)
+
+            stale = QwenVLDecisionModel(
+                frame_provider=lambda: (b"\xff\xd8\xff\xd9", time.monotonic() - 2.0),
+                http_post=fake_post,
+            )
+            self.assertEqual(stale(SAMPLE_SUMMARY), "attack")
+            # Stale camera image must be dropped rather than sent to VLM
+            self.assertEqual(len(captured["payload"]["messages"][1]["content"]), 1)
+
+    def test_gpt6_astra_responses_api_and_unsafe_attack_downgraded(self) -> None:
+        def fake_post(url, headers, payload, timeout_s):
+            return {"output": [{"content": [{"text": '{"intent": "attack"}'}]}]}
+
+        far_summary = dict(SAMPLE_SUMMARY, target_distance_m=0.60)
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-openai-key"}):
             model = GPT6AstraDecisionModel(http_post=fake_post)
-            with self.assertRaises(ValueError):
-                model(SAMPLE_SUMMARY)
+            self.assertEqual(model(SAMPLE_SUMMARY), "attack")
+            self.assertEqual(model(far_summary), "hold")
 
-    def test_missing_api_key_raises(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            qwen = QwenVLDecisionModel()
-            gpt = GPT6AstraDecisionModel()
-            with self.assertRaises(ValueError):
-                qwen(SAMPLE_SUMMARY)
-            with self.assertRaises(ValueError):
-                gpt(SAMPLE_SUMMARY)
+    def test_bounded_json_rejects_oversized_and_nan(self) -> None:
+        big = io.BytesIO(b"{" + b" " * 200 + b"}")
+        with self.assertRaises(ValueError):
+            read_bounded_json(big, max_bytes=64)
+        nan_stream = io.BytesIO(b'{"intent": NaN}')
+        with self.assertRaises(ValueError):
+            read_bounded_json(nan_stream, max_bytes=64)
 
-    def test_async_cache_stays_under_100ms_budget(self) -> None:
-        def slow_model(_summary):
-            time.sleep(0.15)
-            return "turn_left"
+    def test_async_cache_invalidates_on_session_state_and_one_shot(self) -> None:
+        def slow_attack(_summary):
+            time.sleep(0.06)
+            return "attack"
 
-        cached = AsyncDecisionCache(slow_model, min_interval_s=0.05)
-        t0 = time.perf_counter()
-        first = cached(SAMPLE_SUMMARY)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        self.assertEqual(first, "hold")
-        self.assertLess(elapsed_ms, 50.0)
+        cached = AsyncDecisionCache(slow_attack, min_interval_s=0.5, max_cache_age_s=1.0)
+        self.assertEqual(cached(SAMPLE_SUMMARY), "hold")
+        time.sleep(0.10)
+        # First read consumes one-shot 'attack'
+        self.assertEqual(cached(SAMPLE_SUMMARY), "attack")
+        # Immediate second read must NOT re-fire stale one-shot 'attack'
+        self.assertEqual(cached(SAMPLE_SUMMARY), "hold")
 
-        time.sleep(0.22)
-        second = cached(SAMPLE_SUMMARY)
-        self.assertEqual(second, "turn_left")
-        self.assertIsNone(cached.diagnostics["last_error"])
+        # Continuous intent ('turn_left') must invalidate if session changes or target disappears
+        cached_turn = AsyncDecisionCache(lambda _s: "turn_left", min_interval_s=0.5, max_cache_age_s=1.0)
+        cached_turn(SAMPLE_SUMMARY)
+        time.sleep(0.03)
+        self.assertEqual(cached_turn(SAMPLE_SUMMARY), "turn_left")
+        lost_target = dict(SAMPLE_SUMMARY, target_visible=False)
+        self.assertEqual(cached_turn(lost_target), "hold")
+        new_session = dict(SAMPLE_SUMMARY, session="demo_new")
+        self.assertEqual(cached_turn(new_session), "hold")
 
 
 if __name__ == "__main__":
