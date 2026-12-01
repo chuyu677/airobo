@@ -27,7 +27,7 @@ SCENARIO = [
 ]
 
 
-def run(host, port, max_age_ms=200, log_path=None, model=None, focal_px=None):
+def run(host, port, max_age_ms=200, log_path=None, model=None, focal_px=None, action_timeout_s=30):
     state = MatchState(focal_px=focal_px)
     decision = DecisionAdapter(model=model)
     log = []
@@ -55,7 +55,11 @@ def run(host, port, max_age_ms=200, log_path=None, model=None, focal_px=None):
                 accepted_at = time.perf_counter_ns()
                 final = first
                 if first["status"] == "accepted":
-                    final = receive(stream)
+                    conn.settimeout(action_timeout_s)
+                    try:
+                        final = receive(stream)
+                    finally:
+                        conn.settimeout(3)
                     if final is None:
                         raise ConnectionError("missing completion acknowledgment")
                     state.acknowledge(final)
@@ -102,6 +106,7 @@ if __name__ == "__main__":
     parser.add_argument("--model-url", help="POST JSON gateway returning an intent")
     parser.add_argument("--model-token-env", help="environment variable holding gateway token")
     parser.add_argument("--focal-px", type=float, help="calibrated camera focal length")
+    parser.add_argument("--action-timeout", type=float, default=30, help="action completion deadline in seconds")
     args = parser.parse_args()
     model = HTTPDecisionModel(args.model_url, args.model_token_env) if args.model_url else None
     if args.host is None:
@@ -112,4 +117,5 @@ if __name__ == "__main__":
                 encoding="utf-8",
             )
     else:
-        run(args.host, args.port, log_path=args.log, model=model, focal_px=args.focal_px)
+        run(args.host, args.port, log_path=args.log, model=model, focal_px=args.focal_px,
+            action_timeout_s=args.action_timeout)

@@ -19,6 +19,7 @@ Environment variables (no secrets hardcoded):
 
 from __future__ import annotations
 
+import copy
 import base64
 import json
 import math
@@ -229,11 +230,17 @@ class AsyncDecisionCache:
         self._last_latency_ms: float = 0.0
         self._last_started: float = 0.0
         self._in_flight: bool = False
+        self._generation = 0
+        self._context = None
+        self._frame_id = -1
+        self._cached_frame = None
 
-    def _run_background(self, summary: dict[str, Any], req_session: str | None) -> None:
+    def _run_background(self, summary: dict[str, Any], req_session: str | None, generation: int, started: float) -> None:
         t0 = time.perf_counter()
         try:
             intent = self.inner_model(summary)
+            if type(intent) is not str or intent not in self.allowed_intents:
+                raise ValueError("invalid intent")
             err = None
         except Exception as exc:
             intent = None
@@ -241,10 +248,12 @@ class AsyncDecisionCache:
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         now = time.monotonic()
         with self._lock:
-            if intent in self.allowed_intents and err is None:
+            if (err is None and generation == self._generation
+                    and 0 <= now - started <= self.max_cache_age_s):
                 self._cached_intent = intent
                 self._cached_session = req_session
-                self._cached_at = now
+                self._cached_at = started
+                self._cached_frame = summary.get("frame_id")
             else:
                 self._cached_intent = None
             self._last_error = err
@@ -254,7 +263,18 @@ class AsyncDecisionCache:
     def __call__(self, summary: dict[str, Any]) -> str:
         now = time.monotonic()
         cur_session = summary.get("session") if isinstance(summary.get("session"), str) else None
+        context = tuple(summary.get(k) for k in ("session", "self_state", "boundary",
+                        "target_visible", "target_offset_px", "target_distance_m",
+                        "target_yaw_deg", "pending_action"))
+        frame = summary.get("frame_id")
         with self._lock:
+            if context != self._context or type(frame) is not int or frame < self._frame_id:
+                self._generation += 1
+                self._cached_intent = None
+                self._context = context
+            self._frame_id = frame if type(frame) is int else -1
+            if type(frame) is not int or not cur_session:
+                return "hold"
             if self._cached_session != cur_session:
                 self._cached_intent = None
             if not self._in_flight and (now - self._last_started) >= self.min_interval_s:
@@ -262,7 +282,7 @@ class AsyncDecisionCache:
                 self._last_started = now
                 threading.Thread(
                     target=self._run_background,
-                    args=(dict(summary), cur_session),
+                    args=(copy.deepcopy(summary), cur_session, self._generation, now),
                     daemon=True,
                 ).start()
 
@@ -271,6 +291,7 @@ class AsyncDecisionCache:
                 self._cached_intent = None
                 return "hold"
             if not is_intent_safe_for_summary(intent, summary):
+                self._cached_intent = None
                 return "hold"
             if intent in ONE_SHOT_INTENTS:
                 # Consume one-shot strikes/retreats so one VLM reply never fires twice

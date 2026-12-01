@@ -87,10 +87,12 @@ def inspect_d6a_file(path: Path) -> int:
         servos = [f"Servo{i}" for i in range(1, len(cols) - 1)]
         if not servos or cols != ["Index", "Time", *servos]:
             raise ValueError(f"Invalid ActionGroup schema in {path.name}: {cols}")
-        rows = list(db.execute('SELECT "Time" FROM ActionGroup ORDER BY "Index"'))
-    if not rows or any(type(r[0]) is not int or r[0] <= 0 for r in rows):
+        rows = list(db.execute('SELECT * FROM ActionGroup ORDER BY "Index"'))
+    if not rows or any(type(r[1]) is not int or r[1] <= 0 for r in rows):
         raise ValueError(f"Empty or invalid frame durations in {path.name}")
-    return sum(r[0] for r in rows)
+    if any(type(v) is not int or not 0 <= v <= 1000 for r in rows for v in r[2:]):
+        raise ValueError(f"Invalid servo pulse in {path.name}")
+    return sum(r[1] for r in rows)
 
 
 def validate_action_table(
@@ -116,6 +118,12 @@ def validate_action_table(
         if action_name not in resolved:
             inspect_d6a_file(found)
             resolved[action_name] = found
+    # Preserve the vendor backward gait start/end phases in the direct player.
+    if "back_fast" in resolved:
+        for name in ("back_start", "back_end"):
+            path = resolved["back_fast"].parent / (name + ".d6a")
+            inspect_d6a_file(path)
+            resolved[name] = path
     return resolved
 
 
@@ -150,6 +158,8 @@ def classify_imu_tilt(ax: Any, ay: Any, az: Any) -> tuple[str, float | None]:
     norm = math.sqrt(fax * fax + fay * fay + faz * faz)
     if not math.isfinite(norm) or norm < 2.0 or norm > 40.0:
         return "unknown", None
+    if abs(math.degrees(math.atan2(fay, math.hypot(fax, faz)))) > 35 or fax < -2.0:
+        return "unstable", None
     angle_deg = abs(math.degrees(math.atan2(fax, faz)))
     if not math.isfinite(angle_deg):
         return "unknown", None
@@ -369,7 +379,7 @@ class MotionArbiter:
             self._seen_requests[req_id] = ack
             return ack, None
 
-        if self._active_request_id is not None and robot_ms < self._active_until_ms:
+        if self._active_request_id is not None:
             ack = make_ack("rejected", "action_busy")
             self._seen_requests[req_id] = ack
             return ack, None

@@ -173,7 +173,7 @@ class TestArbiterAndDaemonP1Fixes(unittest.TestCase):
         # Verify strict serialization: walk MUST exit BEFORE stand_up_back starts!
         self.assertLess(events.index("exit:go_forward_one_step"), events.index("start:stand_up_back"))
         # Verify client received `interrupted` and NEVER `completed`!
-        statuses = [m["status"] for m in fake_link.sent]
+        statuses = [m["status"] for m in fake_link.sent if m["type"] == "ack"]
         self.assertEqual(statuses, ["interrupted"])
         self.assertEqual(fake_link.sent[0]["id"], "req_walk")
 
@@ -199,7 +199,7 @@ class TestArbiterAndDaemonP1Fixes(unittest.TestCase):
         self.assertEqual(ack["status"], "accepted")
         assert spec is not None
         daemon._run_request_worker("r_fail", spec, daemon.robot_ms(), fake_link)  # type: ignore[arg-type]
-        self.assertEqual([m["status"] for m in fake_link.sent], ["interrupted"])
+        self.assertEqual([m["status"] for m in fake_link.sent if m["type"] == "ack"], ["interrupted"])
         self.assertEqual(fake_link.sent[0]["reason"], "action_execution_failed")
 
     def test_protocol_rejects_bool_version_and_nan(self) -> None:

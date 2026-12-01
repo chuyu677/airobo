@@ -39,12 +39,14 @@ class RobotEndpoint:
         self.frames = {}
         self.results = {}
         self.next_frame = 1
+        self.latest = {}
 
     def new_session(self):
         self.session = uuid.uuid4().hex
         self.frames.clear()
         self.results.clear()
         self.next_frame = 1
+        self.latest = {}
 
     def observe(self, state="ready", boundary="unknown", target=None):
         frame = self.next_frame
@@ -55,6 +57,7 @@ class RobotEndpoint:
                    "boundary": boundary}
         if target is not None:
             message["target"] = target
+        self.latest = message
         self.frames[frame] = captured
         return message
 
@@ -88,6 +91,10 @@ class RobotEndpoint:
             replies = [ack("rejected", "unknown_frame")]
         elif not 0 <= now - self.frames[request["frame_id"]] <= request["max_age_ms"]:
             replies = [ack("rejected", "stale_frame")]
+        elif request.get("intent") != "hold" and (
+            self.latest.get("state") != "ready" or self.latest.get("boundary") == "visible"
+        ):
+            replies = [ack("rejected", "unsafe_state")]
         else:
             replies = [ack("accepted")]
             self.results[key] = replies
@@ -139,11 +146,10 @@ def serve(host="127.0.0.1", port=8765, endpoint=None, ready=None, bound_port=Non
                         break
                     for reply in endpoint.handle_stream(request):
                         send(stream, reply)
-                    if scenarios is not None:
-                        following = next_observation()
-                        if following is None:
-                            break
-                        send(stream, following)
+                    following = next_observation()
+                    if following is None:
+                        break
+                    send(stream, following)
 
 
 def client(host="127.0.0.1", port=8765, intent="hold"):

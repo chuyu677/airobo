@@ -4,6 +4,7 @@ Run from the repository root: python agent/replay.py fixtures/session.jsonl
 No robot SDK, network connection, model key, or third-party package is needed.
 """
 
+import math
 import argparse
 import json
 from pathlib import Path
@@ -22,13 +23,13 @@ def choose_intent(observation):
         return "hold"
     offset = target.get("offset_px")
     distance = target.get("distance_m")
-    if not isinstance(offset, (int, float)) or isinstance(offset, bool):
+    if not isinstance(offset, (int, float)) or isinstance(offset, bool) or not math.isfinite(offset):
         return "hold"
     if offset < -40:
         return "turn_left"
     if offset > 40:
         return "turn_right"
-    if not isinstance(distance, (int, float)) or isinstance(distance, bool) or distance <= 0:
+    if not isinstance(distance, (int, float)) or isinstance(distance, bool) or not math.isfinite(distance) or distance <= 0:
         return "hold"
     return "attack" if distance <= 0.25 else "approach"
 

@@ -17,3 +17,7 @@
 [策略接口](policy.py)默认继续观察，可选本地 Ollama 模型。给定己方姿态与可选人工位置，结果限定为观察或回稳。机器人保留最终仲裁权。[场地图](arena.py)显示人工提供的双方位置和朝向，己方状态从机器人遥测更新。修改位置文件可刷新地图。运行首版无需模型账号或真机。
 
 两套入口使用不同消息字段：主分支 robot/client/harness 使用 seq/capture_s；回放与 live/loopback 使用 frame_id/capture_ms，不可直接混接。
+
+模型适配器见 `model_qwen.py` 和 `model_gpt6_astra.py`，调用契约为 `model(summary) -> intent`，供新增 `DecisionAdapter` 使用。异步缓存按推理开始时间过期，并在会话、目标位置、距离、可见性、恢复状态或待执行动作变化时作废缓存及在途结果；来源帧倒退也会失效。状态持续变化或推理太慢时可能持续返回 hold，这是当前保守策略。
+
+`live.py --action-timeout 30` 单独控制已接受动作的完成等待期限，连接与下一帧等待仍为 3 秒。主分支 `python -m agent.harness` 的 observe/steady 协议继续保留；新模型适配器尚未自动替换该入口的策略。

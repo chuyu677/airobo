@@ -18,7 +18,7 @@
 
 ### 本次交付与边界
 
-`python agent/harness.py fixtures/session.jsonl` 可离线回放并打印稳定 JSONL 日志；`python -m unittest discover -s agent -p 'test_*.py'` 检查成功、重复、过期、缺失观测、恢复中和目标策略。固定策略仅是接口示范，`attack` 距离阈值 0.25 m、偏移阈值 40 px 均未经真机标定。当前实现不连接 VNC、手机、模型服务或机器人，也不替机器人产生回执。下一步是机器人端适配器与回环通信，再做模型适配和延迟测量。
+`python agent/replay.py fixtures/session.jsonl` 可离线回放并打印稳定 JSONL 日志；`python -m unittest discover -s agent -p 'test_*.py'` 检查成功、重复、过期、缺失观测、恢复中和目标策略。固定策略仅是接口示范，`attack` 距离阈值 0.25 m、偏移阈值 40 px 均未经真机标定。当前实现不连接 VNC、手机、模型服务或机器人，也不替机器人产生回执。下一步是机器人端适配器与回环通信，再做模型适配和延迟测量。
 
 ## 2026-11-30：本机回环通信
 

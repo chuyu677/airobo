@@ -1,18 +1,9 @@
-"""Onboard TonyPi motion chassis daemon: IMU fall guard + MotionArbiter + TCP+JSONL server.
+"""Opt-in onboard action daemon with robot-stamped observations and serialized playback.
 
-Hardened against all P1-P3 review findings:
-  1. Startup `.d6a` validation (`validate_action_table`): refuses to boot with missing actions
-     and verifies every action file before execution; failed execution emits `interrupted`
-     (`reason="action_execution_failed"`), never false `completed`.
-  2. Unified serialized player coordinator (`_player_lock` + `_stop_player` + worker join):
-     fall recovery stops the active action, waits for the player thread to exit before
-     running `stand_up_front/back`, and immediately sends `status="interrupted"` for the
-     preempted request (never `completed`).
-  3. Fresh finite IMU enforcement (`require_imu=True`): missing, `NaN`, or stale IMU readings
-     (`mark_imu_failure` on exception) block motion until fresh stable samples confirm recovery.
-  4. Trusted robot monotonic clock: live mode (`sim=False`) ignores client-injected
-     `observation` messages and uses only robot-recorded timestamps; `sim=True` rejects any
-     future `capture_ms > robot_ms`.
+Uses the exact validated SQLite files and a shared timestamped IMU receiver.
+Cancellation stops further frames; a command already sent to a servo may finish.
+A completed ACK confirms command playback, not physical success or balance.
+The existing transport.robot service remains a separate entry point/protocol.
 """
 
 from __future__ import annotations
@@ -20,6 +11,9 @@ from __future__ import annotations
 import argparse
 import json
 import socket
+import sqlite3
+import uuid
+from contextlib import closing
 import sys
 import threading
 import time
@@ -30,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from motion.combat_arbiter import INTENT_TO_ACTION, MotionArbiter, validate_action_table
+from motion.combat_arbiter import INTENT_TO_ACTION, MotionArbiter, validate_action_table, classify_imu_tilt
 from transport.protocol import JsonlSocket, PROTOCOL_VERSION, ProtocolError
 
 
@@ -69,15 +63,18 @@ class OnboardMotionDaemon:
         self._imu_thread: threading.Thread | None = None
         self._srv_thread: threading.Thread | None = None
         self._board = None
-        self._agc = None
+        self._imu = None
 
         if not sim:
-            import hiwonder.ActionGroupControl as AGC
-            import hiwonder.ros_robot_controller_sdk as rrc
-
-            self._board = rrc.Board()
+            from hiwonder.ros_robot_controller_sdk import Board
+            from motion.sources import LatestIMU
+            self._imu = LatestIMU()
+            tracker = self._imu
+            class TimestampedBoard(Board):
+                def packet_report_imu(self, data):
+                    tracker.receive(data)
+            self._board = TimestampedBoard()
             self._board.enable_reception()
-            self._agc = AGC
 
         self._executor = action_executor or self._default_execute
         self._stopper = action_stopper or self._default_stop
@@ -114,21 +111,46 @@ class OnboardMotionDaemon:
             }
 
     def _default_stop(self) -> None:
-        if not self.sim and self._agc is not None:
-            self._agc.stopActionGroup()
+        self._preempt_event.set()
 
     def _default_execute(self, action_name: str, times: int, preempt_event: threading.Event) -> bool:
+        # Play the exact validated file, without importing the vendor singleton board.
         path = self.action_paths.get(action_name)
         if path is None or not path.is_file():
             return False
-        if preempt_event.is_set():
-            return False
+        from motion.combat_arbiter import inspect_d6a_file
+        names = (["back_start"] + [action_name] * times + ["back_end"]
+                 if action_name == "back_fast" else [action_name] * times)
+        rows = []
+        for name in names:
+            path = self.action_paths.get(name)
+            if path is None:
+                return False
+            inspect_d6a_file(path)
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                rows.extend(db.execute('SELECT * FROM ActionGroup ORDER BY "Index"'))
         self.executed_log.append((action_name, times))
-        if not self.sim and self._agc is not None:
-            # Pass full stem/path verified at startup
-            self._agc.runActionGroup(str(path.stem), times=times)
-            return not preempt_event.is_set()
-        return not preempt_event.is_set()
+        for row in rows:
+            if self._stop.is_set() or preempt_event.is_set():
+                return False
+            if not self.sim:
+                if self._board is None:
+                    return False
+                if self.arbiter.require_imu and not self._sensor_fresh():
+                    return False
+                self._board.bus_servo_set_position(row[1] / 1000, list(enumerate(row[2:], 1)))
+                deadline = time.monotonic() + row[1] / 1000
+                while time.monotonic() < deadline:
+                    if (self._stop.is_set() or preempt_event.wait(min(.02, max(0, deadline-time.monotonic())))
+                            or (self.arbiter.require_imu and not self._sensor_fresh())):
+                        return False
+        return not self._stop.is_set() and not preempt_event.is_set()
+
+    def _sensor_fresh(self) -> bool:
+        sample = self._imu.sample if self._imu is not None else None
+        return (sample is not None
+                and 0 <= time.monotonic() - sample[0] <= self.arbiter.imu_max_age_ms / 1000
+                and classify_imu_tilt(*sample[1])[0] != "unknown")
 
     def _safe_send(self, link: JsonlSocket | None, msg: dict[str, Any]) -> None:
         if link is None:
@@ -156,31 +178,39 @@ class OnboardMotionDaemon:
         self._stopper()
         if interrupted_ack is not None:
             self._safe_send(link, interrupted_ack)
+            self._safe_send(link, self.record_local_observation())
         if worker is not None and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=2.0)
 
         # Serialized recovery under _player_lock so normal & recovery actions NEVER overlap
         clear_event = threading.Event()
         with self._player_lock:
-            self._executor(recovery, 1, clear_event)
-            self._executor("stand", 1, clear_event)
-            self._preempt_event.clear()
+            try:
+                if self._executor(recovery, 1, clear_event):
+                    self._executor("stand", 1, clear_event)
+            finally:
+                with self._state_lock:
+                    self.arbiter.mark_imu_failure()
+                self._preempt_event.clear()
         return recovery
 
     def _imu_loop(self) -> None:
+        last_sample = None
         while not self._stop.is_set():
-            if not self.sim and self._board is not None:
-                try:
-                    accel = self._board.get_imu()
-                    if accel is not None and len(accel) >= 3:
-                        self.handle_imu_sample(accel[0], accel[1], accel[2])
-                    else:
-                        with self._state_lock:
-                            self.arbiter.mark_imu_failure()
-                except Exception:
+            sample = self._imu.sample if self._imu is not None else None
+            try:
+                if not self._sensor_fresh():
                     with self._state_lock:
                         self.arbiter.mark_imu_failure()
-            self._stop.wait(0.05)
+                    self._preempt_event.set()
+                elif sample[0] != last_sample:
+                    last_sample = sample[0]
+                    self.handle_imu_sample(*sample[1])
+            except Exception:
+                with self._state_lock:
+                    self.arbiter.mark_imu_failure()
+                self._preempt_event.set()
+            self._stop.wait(.02)
 
     def _run_request_worker(
         self,
@@ -202,15 +232,16 @@ class OnboardMotionDaemon:
             if self.sim:
                 self.advance_sim_clock(start_ms + duration_ms)
             done_ms = self.robot_ms()
-            if self._preempt_event.is_set() or self.arbiter.active_request_id != req_id:
+            if self.arbiter.active_request_id != req_id:
                 # Already preempted and notified with `interrupted`; NEVER emit `completed`!
                 ack = None
-            elif not ok:
+            elif not ok or self._preempt_event.is_set():
                 ack = self.arbiter.fail_active(req_id, "action_execution_failed", robot_ms=done_ms)
             else:
                 ack = self.arbiter.complete_active(req_id, robot_ms=done_ms)
         if ack is not None:
             self._safe_send(link, ack)
+            self._safe_send(link, self.record_local_observation())
 
     def start(self) -> int:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -248,12 +279,17 @@ class OnboardMotionDaemon:
                 continue
             except OSError:
                 break
-            self._serve_client(JsonlSocket(conn, timeout=2.0))
+            try:
+                self._serve_client(JsonlSocket(conn, timeout=2.0))
+            except (OSError, ProtocolError):
+                pass
 
     def _serve_client(self, link: JsonlSocket) -> None:
         with self._state_lock:
             self._active_link = link
+            self.arbiter.reset_session(uuid.uuid4().hex)
         try:
+            link.send(self.record_local_observation())
             while not self._stop.is_set():
                 try:
                     msg = link.recv()
@@ -278,9 +314,8 @@ class OnboardMotionDaemon:
 
                 mtype = msg["type"]
                 if mtype == "hello":
-                    with self._state_lock:
-                        self.arbiter.reset_session(str(msg.get("session", "live")))
                     link.send({"v": PROTOCOL_VERSION, "session": self.arbiter.session, "type": "hello", "role": "robot"})
+                    link.send(self.record_local_observation())
                 elif mtype == "observation":
                     # Live robot NEVER trusts client-supplied observation timestamps!
                     if not self.sim:
@@ -296,9 +331,12 @@ class OnboardMotionDaemon:
                         if self.sim and type(msg.get("sim_robot_ms")) is int:
                             self.advance_sim_clock(msg["sim_robot_ms"])
                         now_ms = self.robot_ms()
-                        self._preempt_event.clear()
                         ack, action_spec = self.arbiter.evaluate_request(msg, robot_ms=now_ms)
+                        if action_spec is not None:
+                            self._preempt_event.clear()
                     link.send(ack)
+                    if action_spec is None:
+                        link.send(self.record_local_observation())
                     if action_spec is not None:
                         worker = threading.Thread(
                             target=self._run_request_worker,
@@ -309,6 +347,10 @@ class OnboardMotionDaemon:
                             self._active_worker = worker
                         worker.start()
         finally:
+            self._preempt_event.set()
+            worker = self._active_worker
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=2)
             with self._state_lock:
                 if self._active_link is link:
                     self._active_link = None

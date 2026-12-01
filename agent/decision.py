@@ -3,9 +3,13 @@
 Inputs use the shared observation schema. No robot SDK or model account needed.
 """
 
+import math
 import time
 import threading
-from world import RelativeWorld
+if __package__:
+    from .world import RelativeWorld
+else:
+    from world import RelativeWorld
 
 ALLOWED = {"hold", "search", "turn_left", "turn_right", "approach", "attack"}
 
@@ -66,7 +70,10 @@ class DecisionAdapter:
         self._worker = None
 
     def decide(self, state):
-        from replay import choose_intent
+        if __package__:
+            from .replay import choose_intent
+        else:
+            from replay import choose_intent
         summary = state.summary()
         fallback = choose_intent(state.observation or {})
         if state.pending or summary["self_state"] != "ready" or summary["boundary"] == "visible":
@@ -89,12 +96,13 @@ class DecisionAdapter:
         elapsed = (time.perf_counter_ns() - start) / 1_000_000
         proposed = result.get("proposed")
         error = "timeout" if self._worker.is_alive() else result.get("error")
-        if error is None and proposed not in ALLOWED:
+        if error is None and (type(proposed) is not str or proposed not in ALLOWED):
             error = "invalid_intent"
         if error is None and not summary["target_visible"] and proposed not in {"hold", "search"}:
             error = "target_missing"
         if error is None and proposed == "attack" and (
-            not summary["target_visible"] or not isinstance(summary["target_distance_m"], (int, float))
+            not summary["target_visible"] or type(summary["target_distance_m"]) not in (int, float)
+            or not math.isfinite(summary["target_distance_m"])
             or summary["target_distance_m"] > .25 or summary["target_distance_m"] <= 0
         ):
             error = "unsafe_attack"
