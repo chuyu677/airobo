@@ -223,6 +223,8 @@ class MotionArbiter:
         if type(frame_id) is not int or type(capture_ms) is not int or capture_ms < 0:
             raise ValueError(f"Invalid frame_id/capture_ms: {frame_id!r}, {capture_ms!r}")
         self._frames[frame_id] = capture_ms
+        while len(self._frames) > 128:
+            del self._frames[next(iter(self._frames))]
         if not self.require_imu:
             if state == "recovering":
                 self.recovering = True
@@ -308,9 +310,9 @@ class MotionArbiter:
         gate = decide(self.posture, stable_ms, self.recovering)
         return "ready" if gate == "ready" else "recovering"
 
-    def evaluate_request(self, req: dict[str, Any], robot_ms: int) -> tuple[dict[str, Any], tuple[str, int, int] | None]:
+    def evaluate_request(self, req: dict[str, Any], robot_ms: int, safety_reason: str | None = None) -> tuple[dict[str, Any], tuple[str, int, int] | None]:
         """Validate a protocol `request` message and produce an `ack` + optional action."""
-        req_id = str(req.get("id", ""))
+        req_id = req.get("id", "")
         req_session = str(req.get("session", ""))
         frame_id = req.get("frame_id")
         max_age_ms = req.get("max_age_ms", 200)
@@ -332,7 +334,7 @@ class MotionArbiter:
         if type(robot_ms) is not int or robot_ms < 0:
             return make_ack("rejected", "invalid_robot_clock", at_ms=0), None
 
-        if not req_id:
+        if type(req_id) is not str or not req_id or len(req_id) > 128:
             return make_ack("rejected", "missing_request_id"), None
 
         if req_session != self.session:
@@ -364,8 +366,13 @@ class MotionArbiter:
             ack = make_ack("rejected", f"future_observation:{age_ms}ms<0")
             self._seen_requests[req_id] = ack
             return ack, None
-        if age_ms > float(max_age_ms):
+        if age_ms > min(float(max_age_ms), 300):
             ack = make_ack("rejected", f"stale_observation:{age_ms}ms>{max_age_ms}ms")
+            self._seen_requests[req_id] = ack
+            return ack, None
+
+        if safety_reason:
+            ack = make_ack("rejected", safety_reason)
             self._seen_requests[req_id] = ack
             return ack, None
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import queue
 from typing import Any
 
 PROTOCOL_VERSION = 1
@@ -32,7 +33,7 @@ def encode_message(msg: dict[str, Any]) -> bytes:
         raise ProtocolError("Message must be a dict")
     if type(msg.get("v")) is not int or msg.get("v") != PROTOCOL_VERSION:
         raise ProtocolError(f"Unsupported protocol version: {msg.get('v')!r}")
-    if msg.get("type") not in VALID_TYPES:
+    if type(msg.get("type")) is not str or msg["type"] not in VALID_TYPES:
         raise ProtocolError(f"Unsupported message type: {msg.get('type')!r}")
     try:
         raw = (json.dumps(msg, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
@@ -48,13 +49,13 @@ def decode_message(line: bytes) -> dict[str, Any]:
         raise ProtocolError(f"Line exceeds MAX_LINE_BYTES ({len(line)} > {MAX_LINE_BYTES})")
     try:
         msg = json.loads(line.decode("utf-8"), parse_constant=_reject_nonfinite)
-    except (UnicodeDecodeError, json.JSONDecodeError, ProtocolError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, ProtocolError, RecursionError) as exc:
         raise ProtocolError(f"Invalid JSONL frame: {exc}") from exc
     if not isinstance(msg, dict):
         raise ProtocolError("JSONL frame must decode to a JSON object")
     if type(msg.get("v")) is not int or msg.get("v") != PROTOCOL_VERSION:
         raise ProtocolError(f"Unsupported protocol version: {msg.get('v')!r}")
-    if msg.get("type") not in VALID_TYPES:
+    if type(msg.get("type")) is not str or msg["type"] not in VALID_TYPES:
         raise ProtocolError(f"Unsupported message type: {msg.get('type')!r}")
     return msg
 
@@ -91,6 +92,49 @@ class JsonlSocket:
 
     def close(self) -> None:
         try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
             self.sock.close()
         except OSError:
             pass
+
+
+class QueuedLink:
+    """FIFO output lets the state machine enqueue ACKs without blocking on TCP."""
+
+    def __init__(self, link, capacity=64):
+        self.link = link
+        self.outbox = queue.Queue(maxsize=capacity)
+        self.closed = threading.Event()
+        self.worker = threading.Thread(target=self._write, daemon=True)
+        self.worker.start()
+
+    def send(self, message):
+        encode_message(message)
+        if self.closed.is_set():
+            raise ConnectionError("connection closed")
+        try:
+            self.outbox.put_nowait(message)
+        except queue.Full:
+            self.close()
+            raise ConnectionError("slow client output queue full")
+
+    def recv(self):
+        return self.link.recv()
+
+    def _write(self):
+        try:
+            while not self.closed.is_set():
+                try:
+                    message = self.outbox.get(timeout=.1)
+                except queue.Empty:
+                    continue
+                self.link.send(message)
+        except (OSError, ProtocolError):
+            self.close()
+
+    def close(self):
+        self.closed.set()
+        self.link.close()

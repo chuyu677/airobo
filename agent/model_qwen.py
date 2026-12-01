@@ -298,6 +298,14 @@ class AsyncDecisionCache:
                 self._cached_intent = None
             return intent
 
+    def invalidate(self):
+        """Discard cached and in-flight decisions on disconnect or action submission."""
+        with self._lock:
+            self._generation += 1
+            self._cached_intent = None
+            self._context = None
+            self._frame_id = -1
+
     @property
     def diagnostics(self) -> dict[str, Any]:
         with self._lock:

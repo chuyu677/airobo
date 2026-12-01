@@ -8,13 +8,18 @@ import numpy as np
 
 
 class AprilTagTarget:
-    def __init__(self, calibration_npz, tag_size_m, tag_id=None, detector=None):
+    def __init__(self, calibration_npz, tag_size_m, tag_id=None, detector=None, image_size=None):
         if tag_size_m <= 0:
             raise ValueError("tag_size_m must be positive")
         with np.load(calibration_npz) as data:
             camera = data["mtx_array"]
-        if camera.shape != (3, 3):
+            self.distortion = data["dist_array"] if "dist_array" in data else np.zeros(5)
+        if camera.shape != (3, 3) or not np.isfinite(camera).all() or camera[0, 0] <= 0 or camera[1, 1] <= 0:
             raise ValueError("invalid camera calibration")
+        if not np.isfinite(self.distortion).all():
+            raise ValueError("invalid distortion coefficients")
+        self.camera_matrix = camera
+        self.image_size = image_size
         self.intrinsics = tuple(float(x) for x in (camera[0, 0], camera[1, 1],
                                                   camera[0, 2], camera[1, 2]))
         self.tag_size_m = tag_size_m
@@ -27,6 +32,11 @@ class AprilTagTarget:
     def __call__(self, bgr_image):
         if not isinstance(bgr_image, np.ndarray) or bgr_image.ndim != 3 or bgr_image.shape[2] != 3:
             raise ValueError("expected BGR image")
+        if self.image_size is not None and (bgr_image.shape[1], bgr_image.shape[0]) != self.image_size:
+            raise ValueError("camera resolution differs from calibration")
+        if np.any(self.distortion):
+            import cv2
+            bgr_image = cv2.undistort(bgr_image, self.camera_matrix, self.distortion)
         gray = np.clip(np.dot(bgr_image[..., ::-1], [0.299, 0.587, 0.114]), 0, 255).astype(np.uint8)
         candidates = [d for d in self.detector.detect(gray)
                       if self.tag_id is None or d.tag_id == self.tag_id]

@@ -45,3 +45,7 @@ python tools/check_offline.py --action bow
 - [真机软件版本](reference/runtime.json)和[原始校验清单](reference/SHA256SUMS)。原机为 Raspberry Pi 4B、四核 Cortex-A72、4 GB、64 位 Debian 12。软件清单供复现时参考，基础检查无需安装机器人的整套依赖。
 
 原厂动作播放模块在导入时创建控制板对象。离线读取动作请使用上面的 SQLite 检查工具。把硬件导入放在真机适配器内，这样组员可以在普通电脑上导入和测试自己的模块。参考快照保留原始内容及随附的第三方许可。
+
+## 合入后的动作闭环
+
+电脑端 `agent.live`、动作服务 `motion.onboard_daemon`、AprilTag 视觉和 Qwen/OpenAI/网关适配器已接线，启动方法与模拟验收见 [FULL_CHAIN.md](FULL_CHAIN.md)。原有 `agent.harness` / `transport.robot` 的观察与回稳入口继续保留，协议不同，不应混接。自动测试和模拟闭环通过不等于新动作已完成真机验收。

@@ -15,12 +15,16 @@ def percentile(values, fraction):
 
 
 def summarize(rows):
+    events = Counter()
     statuses = Counter()
     intents = Counter()
     accept = []
     total = []
     ages = []
     for row in rows:
+        if isinstance(row, dict) and row.get("event") in {"connected", "disconnected"}:
+            events[row["event"]] += 1
+            continue
         if not isinstance(row, dict) or row.get("status") not in {
             "completed", "rejected", "interrupted"
         }:
@@ -34,7 +38,7 @@ def summarize(rows):
             if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
                 raise ValueError("invalid " + name)
             destination.append(value)
-    return {"rounds": len(accept), "statuses": dict(statuses), "intents": dict(intents),
+    return {"events": dict(events), "rounds": len(accept), "statuses": dict(statuses), "intents": dict(intents),
             "accept_p50_ms": percentile(accept, .5),
             "accept_p95_ms": percentile(accept, .95),
             "total_p95_ms": percentile(total, .95),

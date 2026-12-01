@@ -3,6 +3,7 @@
 Inputs use the shared observation schema. No robot SDK or model account needed.
 """
 
+from collections import deque
 import math
 import time
 import threading
@@ -40,6 +41,10 @@ class MatchState:
     def acknowledge(self, message):
         if message.get("type") != "ack" or message.get("session") != self.session:
             raise ValueError("ack from wrong session")
+        if self.pending is None or message.get("id") != self.pending["id"]:
+            raise ValueError("ack for unexpected request")
+        if message.get("status") not in {"accepted", "completed", "rejected", "interrupted"}:
+            raise ValueError("invalid ack status")
         if self.pending and message.get("id") == self.pending["id"]:
             if message.get("status") in {"completed", "rejected", "interrupted"}:
                 self.pending = None
@@ -66,7 +71,7 @@ class DecisionAdapter:
     def __init__(self, model=None, timeout_ms=100):
         self.model = model
         self.timeout_ms = timeout_ms
-        self.metrics = []
+        self.metrics = deque(maxlen=256)
         self._worker = None
 
     def decide(self, state):

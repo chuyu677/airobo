@@ -1,0 +1,8 @@
+{
+  "camera": 0,
+  "tag_id": null,
+  "tag_size_m": null,
+  "calibration_npz": "../reference/TonyPi/Functions/CameraCalibration/calibration_param.npz",
+  "image_width": 640,
+  "image_height": 480
+}
