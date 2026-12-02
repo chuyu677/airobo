@@ -15,13 +15,14 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 from http.client import HTTPSConnection, HTTPException, RemoteDisconnected
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ACTIONS = frozenset({"hold", "stand", "wave"})
 ENDPOINT = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-flash"
 TIMEOUT_S = 8
+MAX_RESPONSE_BYTES = 64 * 1024
 INSTRUCTIONS = (
     'Select one demo action and return JSON such as {"action":"hold"}. '
     'Only hold, stand, or wave are available. If posture is "seated", '
@@ -98,16 +99,15 @@ def deepseek_decision(observation, api_key, max_age_s=5, connection=None):
             if attempt == 0 and connecting and isinstance(exc, ssl.SSLEOFError):
                 continue
             raise
-        except URLError as exc:
-            if isinstance(exc.reason, ssl.SSLEOFError):
-                if attempt == 0:
-                    continue
-                raise exc.reason from exc
-            raise
+        # urlopen cannot tell us whether an EOF happened before or after
+        # submitting the POST. Do not retry an ambiguously completed request.
         with response:
             if response.status != 200:
                 raise HTTPError(ENDPOINT, response.status, response.reason, response.headers, None)
-            result = json.load(response)
+            payload = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(payload) > MAX_RESPONSE_BYTES:
+                raise ValueError("Model response exceeds size limit")
+            result = json.loads(payload)
         break
     choice = result["choices"][0]
     if choice["finish_reason"] != "stop":
@@ -117,7 +117,16 @@ def deepseek_decision(observation, api_key, max_age_s=5, connection=None):
 
 def decide(observation, model, max_age_s, clock=time.monotonic):
     def fresh():
-        return 0 <= clock() - observation.captured_s <= max_age_s
+        try:
+            now = clock()
+            captured = observation.captured_s
+            return (
+                all(type(v) in (int, float) and math.isfinite(v)
+                    for v in (now, captured, max_age_s))
+                and max_age_s > 0 and 0 <= now - captured <= max_age_s
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     if not fresh():
         return "hold", "stale_observation"
@@ -127,8 +136,10 @@ def decide(observation, model, max_age_s, clock=time.monotonic):
     try:
         proposed = parse_action(model(observation))
     except HTTPError as exc:
+        exc.close()
         return "hold", f"http_{exc.code}"
-    except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
+    except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError,
+            RecursionError) as exc:
         return "hold", type(exc).__name__
     if not fresh():
         return "hold", "stale_decision"
