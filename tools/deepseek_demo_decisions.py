@@ -4,6 +4,7 @@ Run the deterministic demo: python tools/deepseek_demo_decisions.py
 Use DeepSeek with synthetic observations:
     python tools/deepseek_demo_decisions.py --live
 Set DEEPSEEK_API_KEY in the environment for live mode.
+Add --direct-keepalive to reuse a direct HTTPS connection without the system proxy.
 """
 import argparse
 import json
@@ -13,6 +14,7 @@ import ssl
 import sys
 import time
 from dataclasses import asdict, dataclass
+from http.client import HTTPSConnection, HTTPException, RemoteDisconnected
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -54,7 +56,7 @@ def parse_action(content):
     return decision["action"]
 
 
-def deepseek_decision(observation, api_key, max_age_s=5):
+def deepseek_decision(observation, api_key, max_age_s=5, connection=None):
     state = asdict(observation)
     del state["captured_s"]
     body = {
@@ -75,8 +77,27 @@ def deepseek_decision(observation, api_key, max_age_s=5):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Observation expired before connection")
+        connecting = False
         try:
-            response = urlopen(request, timeout=min(TIMEOUT_S, remaining))
+            timeout = min(TIMEOUT_S, remaining)
+            if connection is None:
+                response = urlopen(request, timeout=timeout)
+            else:
+                connection.timeout = timeout
+                if connection.sock is None:
+                    connecting = True
+                    connection.connect()
+                    connecting = False
+                connection.sock.settimeout(timeout)
+                connection.request("POST", request.selector, request.data, dict(request.header_items()))
+                response = connection.getresponse()
+        except (ssl.SSLEOFError, RemoteDisconnected) as exc:
+            if connection is not None:
+                connection.close()
+            # Only retry TLS EOF. A disconnected POST may have been processed.
+            if attempt == 0 and connecting and isinstance(exc, ssl.SSLEOFError):
+                continue
+            raise
         except URLError as exc:
             if isinstance(exc.reason, ssl.SSLEOFError):
                 if attempt == 0:
@@ -84,6 +105,8 @@ def deepseek_decision(observation, api_key, max_age_s=5):
                 raise exc.reason from exc
             raise
         with response:
+            if response.status != 200:
+                raise HTTPError(ENDPOINT, response.status, response.reason, response.headers, None)
             result = json.load(response)
         break
     choice = result["choices"][0]
@@ -105,7 +128,7 @@ def decide(observation, model, max_age_s, clock=time.monotonic):
         proposed = parse_action(model(observation))
     except HTTPError as exc:
         return "hold", f"http_{exc.code}"
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+    except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
         return "hold", type(exc).__name__
     if not fresh():
         return "hold", "stale_decision"
@@ -122,6 +145,8 @@ def fixture_model(observation):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--direct-keepalive", action="store_true",
+                        help="Use one direct TLS connection for the live demo")
     parser.add_argument("--max-age", type=float, default=5)
     args = parser.parse_args()
     if not math.isfinite(args.max_age) or args.max_age <= 0:
@@ -129,7 +154,27 @@ def main():
     key = os.environ.get("DEEPSEEK_API_KEY")
     if args.live and not key:
         parser.error("--live requires DEEPSEEK_API_KEY")
-    model = (lambda observation: deepseek_decision(observation, key, args.max_age)) if args.live else fixture_model
+    if args.direct_keepalive and not args.live:
+        parser.error("--direct-keepalive requires --live")
+    connection = HTTPSConnection("api.deepseek.com", timeout=TIMEOUT_S) if args.direct_keepalive else None
+    def model(observation):
+        if not args.live:
+            return fixture_model(observation)
+        try:
+            return deepseek_decision(observation, key, args.max_age, connection)
+        except Exception:
+            if connection is not None:
+                connection.close()
+            raise
+
+    try:
+        return run_cases(model, args.live, args.max_age)
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def run_cases(model, live, max_age):
     cases = [
         ("seated", False, True, "stand"),
         ("upright", True, True, "wave"),
@@ -140,10 +185,10 @@ def main():
     for posture, greeted, space_clear, expected in cases:
         start = time.monotonic()
         observation = Observation(posture, greeted, space_clear, start)
-        action, reason = decide(observation, model, args.max_age)
+        action, reason = decide(observation, model, max_age)
         matched = action == expected
         print(json.dumps({
-            "mode": "live_model_simulated_executor" if args.live else "fixture",
+            "mode": "live_model_simulated_executor" if live else "fixture",
             "posture": posture, "greeted": greeted, "space_clear": space_clear,
             "expected": expected, "simulated_action": action, "reason": reason,
             "match": matched, "elapsed_ms": round((time.monotonic() - start) * 1000, 1),
