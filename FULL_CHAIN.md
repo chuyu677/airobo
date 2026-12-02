@@ -77,3 +77,33 @@ python tools/check_full_chain.py
 ```
 
 回归包含原有测试、模拟 CLI 双进程、真实本机 TCP/HTTP、倒地竞争、断线恢复、畸形消息隔离、520 轮历史容量检查，以及 AprilTag 位姿转换到两种模型协议再到动作分发。AprilTag 检测结果、HTTP 模型服务、执行器均为测试替身；这些结果不宣称真机或付费模型已经验收。
+
+
+## 已验证的只读真机遥测（2026-12-02）
+
+硬件入口使用 `motion.telemetry.RobotTelemetry`，针对本机已测得的 SDK 加速度单位 g、直立负 X，将输入转换为仲裁器的 m/s²、直立正 X；+Z 前倾方向保持不变。不改变模拟/仲裁器规范输入。角速度仍明确为 `gyro_raw_sdk`，未宣称去偏或绝对航向。
+
+机端从仓库根目录运行（前台，Ctrl-C 会恢复原厂服务）：
+
+```sh
+bash tools/run_readonly.sh --camera-only
+```
+
+启动器检查串口所有者与摄像头占用，临时冻结原厂三个控制服务。只读模式拒绝所有动作请求，禁用自动起身；也不生成或播放动作文件。不要同时运行其他控制进程。退出后不保留后台 daemon。
+
+电脑建立两个 SSH 转发：
+
+```sh
+ssh -N -L 9090:127.0.0.1:9090 -L 8081:127.0.0.1:8081 pi@raspberrypi.local
+python -m agent.observe --samples 100 --log local/observations.jsonl
+```
+
+浏览器打开 `http://127.0.0.1:8081/` 可取得最新 JPEG，刷新即可更新；无帧或过期返回 503。这是 harness 的独立相机路径，不依赖原厂 8080 视频服务，也不是 MJPEG 动态流。`--camera-only` 与 AprilTag 配置互斥；需要目标检测时改用已填写的 `--vision-config`。
+
+新增观测字段：`read_only`、`pitch_deg/roll_deg/tilt_deg`、`imu`、`joints`（1—16）、`head_pwm`、`battery_mv`、`servo_read_retries`。位置/电压/温度等数值带 `value/valid/age_ms`；缺失、过期置 null，禁止用 0 替代。位置反馈最多重试一次，健康数据分散轮询；位置/头部有效期 1 秒，健康 15 秒，电池 3 秒，IMU 500 ms。年龄均来自机端单调时间，不可与电脑时钟直接相减。
+
+只有相机时，`camera` 包含帧号、尺寸、接收帧率、新鲜度、错误；`vision_status=detector_not_configured`，目标保持未知，不能据画面存在推断已识别对手。位置反馈是读回脉冲，头部 PWM 也不是额外编码器角度。
+
+本轮记录 60 条真实观测，稳定后 ready；预热 2 秒后的 42 条中，16 路位置和 IMU 全部有效（含 13 号）；快照传回电脑并人工检查。观测往返中位数 22.84 ms、最大 102.96 ms（本轮 SSH 转发），相机约 7.54 FPS。动作请求实测返回 rejected/read_only。821 个历史静止样本适配后全部 stable。未做动态恢复、主动平衡或攻击验收；未测曝光到电脑的完整图像延迟。原始数据在 `local/harness-fixed-20261202/`，历史回放在 `local/harness-data-20261202/`。
+
+对手测距仍需实际标签 ID、实测边长和标定核对；赛场定位、边界距离、绝对航向仍无实测来源。不要伪造这些字段。

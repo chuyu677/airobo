@@ -4,3 +4,4 @@ reference/** -text
 *.d6a binary
 *.onnx binary
 *.pt binary
+*.sh text eol=lf

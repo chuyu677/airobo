@@ -52,7 +52,10 @@ class OnboardMotionDaemon:
         action_stopper: Callable[[], None] | None = None,
         vision=None,
         request_interval_s: float = .05,
+        read_only: bool = False,
     ) -> None:
+        self.read_only = read_only
+        self.telemetry = None
         self.host = host
         self.port = port
         self.sim = sim
@@ -65,7 +68,7 @@ class OnboardMotionDaemon:
         self._realtime_sim = False
         self._fault = None
         chosen_map = dict(intent_map) if intent_map is not None else dict(INTENT_TO_ACTION)
-        self.action_paths = validate_action_table(chosen_map)
+        self.action_paths = {} if read_only else validate_action_table(chosen_map)
         self.arbiter = MotionArbiter(session="boot", require_imu=require_imu, intent_map=chosen_map)
 
         self._state_lock = threading.Lock()
@@ -86,15 +89,10 @@ class OnboardMotionDaemon:
         self._imu = None
 
         if not sim:
-            from hiwonder.ros_robot_controller_sdk import Board
-            from motion.sources import LatestIMU
-            self._imu = LatestIMU()
-            tracker = self._imu
-            class TimestampedBoard(Board):
-                def packet_report_imu(self, data):
-                    tracker.receive(data)
-            self._board = TimestampedBoard()
-            self._board.enable_reception()
+            from motion.telemetry import RobotTelemetry
+            self.telemetry = RobotTelemetry()
+            self._board = self.telemetry.board
+            self._imu = self.telemetry
 
         self._executor = action_executor or self._default_execute
         self._stopper = action_stopper or self._default_stop
@@ -134,6 +132,11 @@ class OnboardMotionDaemon:
                 "boundary": boundary,
                 "fault": self._fault,
             }
+            observation["read_only"] = self.read_only
+            if self.telemetry is not None:
+                observation.update(self.telemetry.snapshot())
+            if self.vision is None:
+                observation.update(target=None, vision_status="not_configured")
             if self.vision is not None:
                 observation.update(self.vision.snapshot())
             return observation
@@ -143,6 +146,8 @@ class OnboardMotionDaemon:
 
     def _default_execute(self, action_name: str, times: int, preempt_event: threading.Event) -> bool:
         # Play the exact validated file, without importing the vendor singleton board.
+        if self.read_only:
+            return False
         path = self.action_paths.get(action_name)
         if path is None or not path.is_file():
             return False
@@ -195,6 +200,8 @@ class OnboardMotionDaemon:
                 self.advance_sim_clock(at_ms)
             now_ms = self.robot_ms()
             recovery = self.arbiter.update_imu(ax, ay, az, now_ms)
+            if self.read_only:
+                return recovery
             if not recovery or self._recovery_running or self._fault:
                 return None
             # Preempt any in-flight client request BEFORE running stand_up!
@@ -331,6 +338,13 @@ class OnboardMotionDaemon:
                 pass
         if self._srv_thread is not None:
             self._srv_thread.join(timeout=2.0)
+        if self._imu_thread is not None:
+            self._imu_thread.join(timeout=2.0)
+        for worker in (self._active_worker, self._recovery_worker):
+            if worker is not None:
+                worker.join(timeout=2.0)
+        if self.telemetry is not None:
+            self.telemetry.close()
 
     def _accept_loop(self) -> None:
         assert self._server_sock is not None
@@ -407,6 +421,11 @@ class OnboardMotionDaemon:
             link.close()
 
     def _dispatch_request(self, msg, link):
+        if self.read_only:
+            link.send(dict(v=PROTOCOL_VERSION, type="ack", session=self.arbiter.session,
+                           id=msg.get("id"), robot_ms=self.robot_ms(), status="rejected", reason="read_only"))
+            link.send(self.record_local_observation())
+            return
         with self._state_lock:
             now_ms = self.robot_ms()
             if len(self.arbiter._seen_requests) >= 512:
@@ -479,6 +498,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=9090)
+    parser.add_argument("--read-only", action="store_true", help="Reject all motion; disable automatic recovery")
+    parser.add_argument("--camera-only", action="store_true", help="Read camera without target detection; preview on localhost:8081")
     parser.add_argument("--sim", action="store_true", help="Run without Hiwonder hardware SDK")
     parser.add_argument("--self-test", action="store_true", help="Run offline IMU & recovery self-test")
     parser.add_argument("--vision-config", help="AprilTag JSON: tag_id, tag_size_m, calibration_npz, camera")
@@ -495,7 +516,12 @@ if __name__ == "__main__":
         from vision.runtime import apriltag_vision, SimulatedVision
         visual = (apriltag_vision(args.vision_config) if args.vision_config else
                   SimulatedVision() if args.sim_target else None)
-        daemon = OnboardMotionDaemon(host=args.host, port=args.port, sim=args.sim, vision=visual)
+        if args.camera_only:
+            if args.vision_config or args.sim or args.sim_target:
+                parser.error("--camera-only requires hardware without other vision options")
+            from vision.preview import CameraPreview
+            visual = CameraPreview()
+        daemon = OnboardMotionDaemon(host=args.host, port=args.port, sim=args.sim, vision=visual, read_only=args.read_only)
         port = daemon.start()
         print(f"OnboardMotionDaemon listening on {args.host}:{port} (sim={args.sim})")
         try:
