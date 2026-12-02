@@ -9,10 +9,11 @@ import argparse
 import json
 import math
 import os
+import ssl
 import sys
 import time
 from dataclasses import asdict, dataclass
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ACTIONS = frozenset({"hold", "stand", "wave"})
@@ -53,7 +54,7 @@ def parse_action(content):
     return decision["action"]
 
 
-def deepseek_decision(observation, api_key):
+def deepseek_decision(observation, api_key, max_age_s=5):
     state = asdict(observation)
     del state["captured_s"]
     body = {
@@ -69,8 +70,22 @@ def deepseek_decision(observation, api_key):
     request = Request(ENDPOINT, data=json.dumps(body).encode(), headers={
         "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
     })
-    with urlopen(request, timeout=TIMEOUT_S) as response:
-        result = json.load(response)
+    deadline = observation.captured_s + max_age_s
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Observation expired before connection")
+        try:
+            response = urlopen(request, timeout=min(TIMEOUT_S, remaining))
+        except URLError as exc:
+            if isinstance(exc.reason, ssl.SSLEOFError):
+                if attempt == 0:
+                    continue
+                raise exc.reason from exc
+            raise
+        with response:
+            result = json.load(response)
+        break
     choice = result["choices"][0]
     if choice["finish_reason"] != "stop":
         raise ValueError("Incomplete model response")
@@ -114,7 +129,7 @@ def main():
     key = os.environ.get("DEEPSEEK_API_KEY")
     if args.live and not key:
         parser.error("--live requires DEEPSEEK_API_KEY")
-    model = (lambda observation: deepseek_decision(observation, key)) if args.live else fixture_model
+    model = (lambda observation: deepseek_decision(observation, key, args.max_age)) if args.live else fixture_model
     cases = [
         ("seated", False, True, "stand"),
         ("upright", True, True, "wave"),
